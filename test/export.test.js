@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -8,6 +8,7 @@ import { gunzipSync } from "node:zlib";
 import { Octokit } from "@octokit/rest";
 import { cloneCode } from "../lib/code.js";
 import { setupFileStructure } from "../lib/file-structure.js";
+import { exportRepositories } from "../lib/export-repositories.js";
 import { loadSettings, saveSettings } from "../lib/settings.js";
 import { zipOutput } from "../lib/zip.js";
 
@@ -113,16 +114,83 @@ test("writes only the matching repository to each repo.json", async t => {
   const output = path.join(directory, "nested", "export");
   const repos = [{ name: "first", id: 1 }, { name: "second", id: 2 }];
   const config = {
-    output, repos, replaceOutput: false,
+    output, repos, replaceOutput: false, features: [], shouldZip: "no",
     octokit: new Octokit({ auth: "fake-token-for-local-test" }),
   };
 
   await setupFileStructure(config);
+  assert.deepEqual(await readdir(output), []);
+  assert.equal(await exportRepositories(config), 0);
   for (const repo of repos) {
     assert.deepEqual(JSON.parse(await readFile(path.join(output, repo.name, "repo.json"), "utf8")), repo);
   }
   await assert.rejects(() => setupFileStructure(config), { code: "EEXIST" });
   assert.equal((await stat(path.join(output, "first", "repo.json"))).isFile(), true);
+});
+
+test("the CLI keeps Git off the backup destination and continues past a failed repository", {
+  skip: process.platform === "win32",
+}, async t => {
+  const directory = await temporaryDirectory(t);
+  const output = path.join(directory, "backup");
+  const local = path.join(directory, "local");
+  const repos = Array.from({ length: 7 }, (_, index) => {
+    const name = `repo-${index}`;
+    return { name, clone_url: `https://github.com/example/${name}.git` };
+  });
+  await mkdir(local);
+  await saveSettings({
+    isOrg: false,
+    username: "example",
+    output,
+    features: ["code"],
+    downloadAllBranches: true,
+    issueDownloadOption: [],
+    releasesDownloadOption: [],
+    downloadAllReleases: false,
+    metaDownloadOption: [],
+    metaDownloadOption2: [],
+    shouldZip: "no",
+    compression: "medium",
+  }, "fixture-token", path.join(directory, ".github-takeoutrc"));
+  await writeFile(path.join(directory, "git"), `#!/usr/bin/env node
+const fs = require("node:fs");
+const path = require("node:path");
+if (path.relative(fs.realpathSync(process.env.TMPDIR), process.cwd()).startsWith("..")) {
+  console.error("Stale file handle on backup mount");
+  process.exit(128);
+}
+fs.mkdirSync(".git");
+fs.writeFileSync(".git/HEAD", "snapshot");
+fs.writeFileSync("README.md", "snapshot");
+if (process.argv.includes("https://github.com/example/repo-0.git")) process.exit(128);
+`, { mode: 0o700 });
+  const env = {
+    ...process.env,
+    HOME: directory,
+    TMPDIR: local,
+    PATH: `${directory}${path.delimiter}${process.env.PATH}`,
+  };
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import prompts from ${JSON.stringify(import.meta.resolve("prompts"))};
+    prompts.inject([true]);
+    globalThis.fetch = async (input, options) => {
+      switch (new URL(new Request(input, options).url).pathname) {
+        case "/rate_limit": return Response.json({rate: {remaining: 99, limit: 100}});
+        case "/user": return Response.json({login: "example"});
+        case "/user/repos": return Response.json(${JSON.stringify(repos)});
+        default: throw new Error("Unexpected request");
+      }
+    };
+    await import(${JSON.stringify(new URL("../lib/index.js", import.meta.url).href)});
+  `], { env, encoding: "utf8" });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /repo-0: Export failed/);
+  assert.match(result.stdout, /Exported 6 of 7 repositories/);
+  assert.deepEqual((await readdir(output)).sort(), repos.slice(1).map(repo => repo.name));
+  assert.equal(await readFile(path.join(output, "repo-6", "code", ".git", "HEAD"), "utf8"), "snapshot");
+  assert.equal(await readFile(path.join(output, "repo-6", "code", "README.md"), "utf8"), "snapshot");
+  assert.deepEqual(await readdir(local), []);
 });
 
 test("waits for the clone and honors the branch selection", async t => {

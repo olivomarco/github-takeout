@@ -8,8 +8,6 @@ export const zipOutput = async (config: Config) => {
     return;
   }
 
-  console.log(`Zipping output...`);
-
   await all(
     config.repos.map(({ name }) => async () => {
       const folder = path.join(config.output, name);

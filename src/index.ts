@@ -1,29 +1,19 @@
 #!/usr/bin/env node
 import { setupFileStructure } from "./file-structure.js";
-import { cloneCode } from "./code.js";
-import { zipOutput } from "./zip.js";
-import { downloadIssues } from "./issues.js";
-import { downloadReleases } from "./releases.js";
+import { exportRepositories } from "./export-repositories.js";
 import { interview } from "./interview.js";
-import { all } from "./common.js";
-import { downloadGeneralMetaData, downloadRepoMetaData } from "./meta.js";
+import { downloadGeneralMetaData } from "./meta.js";
 
 (async () => {
   const { config, auth } = await interview();
   await setupFileStructure(config);
   await downloadGeneralMetaData(config);
-  await all(
-    config.repos.map(repo => async () => {
-      await cloneCode(config, repo, auth);
-      await downloadIssues(config, repo);
-      await downloadReleases(config, repo);
-      await downloadRepoMetaData(config, repo);
-    }),
-    5
-  );
-  await zipOutput(config);
-
-  console.log("You are done!");
+  const failed = await exportRepositories(config, auth);
+  console.log(`Exported ${config.repos.length - failed} of ${config.repos.length} repositories.`);
+  if (failed > 0) {
+    console.error(`${failed} repositories failed to export. See the errors above.`);
+    process.exitCode = 1;
+  }
   const {
     data: { rate: finalRateLimit },
   } = await config.octokit.rest.rateLimit.get();

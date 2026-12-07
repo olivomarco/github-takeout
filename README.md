@@ -24,6 +24,8 @@ To run this fork directly from a downloaded tarball, use `npx --package ./github
 
 Run `github-takeout` and follow the prompts. Your export settings are saved as JSON in `~/.github-takeoutrc`. On the next run you can reuse them or go through the wizard again. The file stores the absolute output path. The CLI asks for fresh approval before deleting an existing output directory.
 
+Clones and reports are staged in the system temporary directory before the completed repository is written to the output folder. For a mounted backup drive, keep `TMPDIR` on a local disk with space for up to five repositories at a time. The CLI continues after individual export failures, reports how many repositories succeeded, and exits with an error if any failed.
+
 The CLI saves a token entered at the prompt in `~/.github-takeoutrc` and reuses it on later runs. On macOS and Linux the file has `0600` permissions. Set `GH_TOKEN` to override the saved token for one run, or remove the `token` field from the rc file to enter a replacement. Leave the token blank to export public data. The same token is used for GitHub API requests and HTTPS clones.
 
 ### Clone over SSH
