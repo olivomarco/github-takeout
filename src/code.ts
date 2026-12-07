@@ -7,7 +7,7 @@ import { Config, Repo } from "./common.js";
 
 const git = promisify(execFile);
 
-export const cloneCode = async (config: Config, { name, clone_url, ssh_url }: Repo, auth?: string) => {
+export const cloneCode = async (config: Config, { name, clone_url, ssh_url }: Repo, auth?: string, update = false) => {
   if (!config.features.includes("code")) {
     return;
   }
@@ -20,10 +20,7 @@ export const cloneCode = async (config: Config, { name, clone_url, ssh_url }: Re
   }
   if (!url) throw new Error(`${name}: Missing Git clone URL`);
 
-  console.log(`${name}: Cloning code...`);
-
   const repoPath = path.join(config.output, name, "code");
-  console.log(`${name}: Cloning ${url} to ${repoPath}...`);
   await fs.ensureDir(path.dirname(repoPath));
   const branchArgs = config.downloadAllBranches ? [] : ["--single-branch"];
   let env = config.nonInteractive
@@ -33,19 +30,37 @@ export const cloneCode = async (config: Config, { name, clone_url, ssh_url }: Re
     const ssh = env.GIT_SSH_COMMAND || "ssh";
     env.GIT_SSH_COMMAND = `${ssh} -o BatchMode=yes`;
   }
-  const gitArgs = ["clone", ...branchArgs, "--", url, "."];
-  if (config.nonInteractive) gitArgs.unshift("-c", "credential.interactive=false");
+  const gitOptions = config.nonInteractive ? ["-c", "credential.interactive=false"] : [];
   if (auth && url.startsWith("https://github.com/")) {
     const credentials = Buffer.from(`x-access-token:${auth}`).toString("base64");
-    gitArgs.unshift("--config-env=http.https://github.com/.extraHeader=GITHUB_TAKEOUT_AUTH_HEADER");
+    gitOptions.unshift("--config-env=http.https://github.com/.extraHeader=GITHUB_TAKEOUT_AUTH_HEADER");
     env = { ...env, GITHUB_TAKEOUT_AUTH_HEADER: `Authorization: Basic ${credentials}` };
   }
 
+  if (update && await fs.pathExists(repoPath)) {
+    const { stdout: origin } = await git("git", ["config", "--get", "remote.origin.url"], { cwd: repoPath, env });
+    const head = await git("git", ["rev-parse", "--verify", "HEAD"], { cwd: repoPath, env })
+      .catch((error: { code?: number }) => {
+        if (error.code !== 128) throw error;
+      });
+    if (origin.trim() === url && head) {
+      console.log(`${name}: Pulling changes...`);
+      await git(
+        "git",
+        [...gitOptions, "pull", "--ff-only", config.prune ? "--prune" : "--no-prune", "origin"],
+        { cwd: repoPath, env }
+      );
+      return;
+    }
+    await fs.remove(repoPath);
+  }
+
+  console.log(`${name}: Cloning ${url} to ${repoPath}...`);
   for (let attempt = 1; ; attempt++) {
     let staging: string | undefined;
     try {
       staging = await fs.mkdtemp(path.join(config.output, ".clone-"));
-      await git("git", gitArgs, { cwd: staging, env });
+      await git("git", [...gitOptions, "clone", ...branchArgs, "--", url, "."], { cwd: staging, env });
       await fs.rename(staging, repoPath);
       return;
     } catch (error) {

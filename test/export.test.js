@@ -9,6 +9,7 @@ import { Octokit } from "@octokit/rest";
 import { cloneCode } from "../lib/code.js";
 import { setupFileStructure } from "../lib/file-structure.js";
 import { exportRepositories } from "../lib/export-repositories.js";
+import { openBackup } from "../lib/backup-manifest.js";
 import { loadSettings, saveSettings } from "../lib/settings.js";
 import { zipOutput } from "../lib/zip.js";
 
@@ -136,7 +137,7 @@ test("the CLI keeps Git off the backup destination and continues past a failed r
   const local = path.join(directory, "local");
   const repos = Array.from({ length: 7 }, (_, index) => {
     const name = `repo-${index}`;
-    return { name, clone_url: `https://github.com/example/${name}.git` };
+    return { id: index + 1, name, clone_url: `https://github.com/example/${name}.git` };
   });
   await mkdir(local);
   await saveSettings({
@@ -192,7 +193,7 @@ if (process.env.TEST_FAIL_CLONE && process.argv.includes("https://github.com/exa
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /repo-0: Export failed/);
   assert.match(result.stdout, /Exported 6 of 7 repositories/);
-  assert.deepEqual((await readdir(output)).sort(), repos.slice(1).map(repo => repo.name));
+  assert.deepEqual((await readdir(output)).sort(), [".github-takeout-manifest.json", ...repos.slice(1).map(repo => repo.name)]);
   assert.equal(await readFile(path.join(output, "repo-6", "code", ".git", "HEAD"), "utf8"), "snapshot");
   assert.equal(await readFile(path.join(output, "repo-6", "code", "README.md"), "utf8"), "snapshot");
   assert.deepEqual(await readdir(local), []);
@@ -216,7 +217,7 @@ if (process.env.TEST_FAIL_CLONE && process.argv.includes("https://github.com/exa
   const replaced = run([...flags, "--replace"], { unattended: true });
   assert.equal(replaced.status, 0, replaced.stderr);
   assert.match(replaced.stdout, /Exported 7 of 7 repositories/);
-  assert.deepEqual((await readdir(cronOutput)).sort(), repos.map(repo => repo.name));
+  assert.deepEqual((await readdir(cronOutput)).sort(), [".github-takeout-manifest.json", ...repos.map(repo => repo.name)]);
   assert.equal((await loadSettings(path.join(directory, ".github-takeoutrc"))).settings.output, output);
   assert.equal((await readdir(directory)).some(name => name.startsWith(".github-takeout-")), false);
 });
@@ -241,6 +242,84 @@ test("waits for the clone and honors the branch selection", async t => {
     const branches = runGit(clone, "branch", "--remotes", "--format=%(refname:short)").split("\n");
     assert.equal(branches.includes("origin/side"), downloadAllBranches);
   }
+});
+
+test("incremental exports pull changed repositories and prune only when requested", async t => {
+  const directory = await temporaryDirectory(t);
+  const output = path.join(directory, "backup");
+  const settings = {
+    isOrg: false,
+    username: "example",
+    output,
+    features: ["code"],
+    downloadAllBranches: true,
+    issueDownloadOption: [],
+    releasesDownloadOption: [],
+    downloadAllReleases: false,
+    metaDownloadOption: [],
+    metaDownloadOption2: [],
+    shouldZip: "no",
+    compression: "medium",
+  };
+  await saveSettings(settings, "fixture-token", path.join(directory, ".github-takeoutrc"));
+
+  const runGit = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  const commit = async (repo, content) => {
+    await writeFile(path.join(repo.clone_url, "README.md"), content);
+    runGit(repo.clone_url, "add", "README.md");
+    runGit(repo.clone_url, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", content);
+  };
+  const createRepo = async (id, name) => {
+    const clone_url = path.join(directory, `source-${name}`);
+    runGit(directory, "init", "-b", "main", clone_url);
+    const repo = { id, name, clone_url, default_branch: "main", pushed_at: "2026-01-01", updated_at: "2026-01-01" };
+    await commit(repo, "initial");
+    return repo;
+  };
+  const active = await createRepo(1, "active");
+  const removed = await createRepo(2, "removed");
+  const added = await createRepo(3, "added");
+  runGit(active.clone_url, "branch", "retired");
+  const run = (repos, ...flags) => spawnSync(process.execPath, ["--input-type=module", "-e", `
+    globalThis.fetch = async (input, options) => {
+      switch (new URL(new Request(input, options).url).pathname) {
+        case "/rate_limit": return Response.json({rate: {remaining: 99, limit: 100}});
+        case "/user": return Response.json({login: "example"});
+        case "/user/repos": return Response.json(${JSON.stringify(repos)});
+        default: throw new Error("Unexpected request");
+      }
+    };
+    await import(${JSON.stringify(new URL("../lib/index.js", import.meta.url).href)});
+  `, "--", "--non-interactive", ...flags], {
+    env: { ...process.env, HOME: directory, USERPROFILE: directory, GH_TOKEN: "" }, encoding: "utf8",
+  });
+
+  const baseline = run([active, removed]);
+  assert.equal(baseline.status, 0, baseline.stderr);
+  await writeFile(path.join(output, "unmanaged.txt"), "keep");
+  await commit(active, "updated");
+  runGit(active.clone_url, "branch", "-D", "retired");
+  const current = [{ ...active, pushed_at: "2026-01-02" }, added];
+
+  const incremental = run(current, "--incremental");
+  assert.equal(incremental.status, 0, incremental.stderr);
+  assert.match(incremental.stdout, /active: Pulling changes/);
+  const code = path.join(output, "active", "code");
+  assert.equal(await readFile(path.join(code, "README.md"), "utf8"), "updated");
+  assert.equal(await readFile(path.join(output, "added", "code", "README.md"), "utf8"), "initial");
+  assert.equal((await stat(path.join(output, "removed"))).isDirectory(), true);
+  assert.match(runGit(code, "branch", "-r"), /origin\/retired/);
+  const skipped = run(current, "--incremental");
+  assert.equal(skipped.status, 0, skipped.stderr);
+  assert.match(skipped.stdout, /active: Unchanged/);
+
+  await assert.rejects(() => openBackup({ ...settings, prune: true }, "other-token", true), /same GitHub credential/);
+  await assert.rejects(() => openBackup({ ...settings, downloadAllBranches: false }, "fixture-token", true), /settings differ/);
+  const pruned = run(current, "--incremental", "--prune");
+  assert.equal(pruned.status, 0, pruned.stderr);
+  await assert.rejects(stat(path.join(output, "removed")), { code: "ENOENT" });
+  assert.doesNotMatch(runGit(code, "branch", "-r"), /origin\/retired/);
+  assert.equal(await readFile(path.join(output, "unmanaged.txt"), "utf8"), "keep");
 });
 
 test("clones through an SSH alias using existing SSH configuration", {

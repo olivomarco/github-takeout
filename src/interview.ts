@@ -180,6 +180,8 @@ interface InterviewOptions {
   nonInteractive?: boolean;
   output?: string;
   replace?: boolean;
+  incremental?: boolean;
+  prune?: boolean;
 }
 
 async function confirmOutput(output: string, options: InterviewOptions) {
@@ -197,6 +199,7 @@ async function confirmOutput(output: string, options: InterviewOptions) {
     }
   }
 
+  if (options.incremental) return false;
   if (options.replace) return true;
   if (options.nonInteractive) throw new Error(`Output directory already exists: ${destination}. Use --replace to replace it.`);
   const { replace } = await ask({
@@ -241,6 +244,9 @@ export const interview = async (options: InterviewOptions = {}): Promise<{ confi
       })
     : { reuse: false };
   const settings = saved && reuse ? saved : await askSettings();
+  if (options.incremental && settings.shouldZip !== "no") {
+    throw new Error("--incremental requires uncompressed repository folders. Use a separate output directory for this configuration.");
+  }
   const output = options.output === undefined ? settings.output : path.resolve(options.output);
   const replaceOutput = await confirmOutput(output, options);
 
@@ -258,7 +264,10 @@ export const interview = async (options: InterviewOptions = {}): Promise<{ confi
     console.log(`Saved settings to ${settingsPath}`);
   }
   return {
-    config: { ...settings, output, octokit, repos, initialRatelimit, replaceOutput, nonInteractive: options.nonInteractive },
+    config: {
+      ...settings, output, octokit, repos, initialRatelimit, replaceOutput,
+      nonInteractive: options.nonInteractive, incremental: options.incremental, prune: options.prune,
+    },
     auth: token,
   };
 };

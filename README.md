@@ -36,8 +36,14 @@ This Debian example runs daily at 03:00 and uses `flock` to skip overlapping run
 
 ```cron
 PATH=/home/debian/.local/bin:/usr/local/bin:/usr/bin:/bin
-0 3 * * * /usr/bin/flock -n /home/debian/.github-takeout.lock github-takeout --non-interactive --output /backups/github --replace >> /home/debian/github-takeout.log 2>&1
+0 3 * * * /usr/bin/flock -n /home/debian/.github-takeout.lock github-takeout --non-interactive --output /backups/github --incremental >> /home/debian/github-takeout.log 2>&1
 ```
+
+### Update an existing backup
+
+Use `--incremental` with uncompressed output and the same export settings. It clones new repositories, pulls changes into existing clones with fast-forward-only updates, and refreshes the selected reports. Code-only exports skip repositories whose GitHub timestamps are unchanged. Git operations still run on local temporary storage.
+
+Run once with `--replace` if an older backup has no incremental manifest. Add `--prune` to remove previously backed-up repository folders that disappear from the GitHub listing, stale remote-tracking branches, and files no longer present in the selected issue and release exports. Pruning requires the credential used for the baseline. A repository that becomes invisible to that credential can also disappear from the listing. Without `--prune`, missing repository folders are kept.
 
 ### Clone over SSH
 
