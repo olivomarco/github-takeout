@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-import { setupFileStructure } from "./file-structure";
-import { cloneCode } from "./code";
-import { zipOutput } from "./zip";
-import { downloadIssues } from "./issues";
-import { downloadReleases } from "./releases";
-import { interview } from "./interview";
-import { all } from "./common";
-import { downloadGeneralMetaData, downloadRepoMetaData } from "./meta";
+import { setupFileStructure } from "./file-structure.js";
+import { cloneCode } from "./code.js";
+import { zipOutput } from "./zip.js";
+import { downloadIssues } from "./issues.js";
+import { downloadReleases } from "./releases.js";
+import { interview } from "./interview.js";
+import { all } from "./common.js";
+import { downloadGeneralMetaData, downloadRepoMetaData } from "./meta.js";
 
 (async () => {
   const config = await interview();
@@ -31,4 +31,7 @@ import { downloadGeneralMetaData, downloadRepoMetaData } from "./meta";
     `\n\nRate Limit details\nYou currently have ${finalRateLimit.remaining} of ${finalRateLimit.limit} requests remaining.`
   );
   console.log(`This used up ${config.initialRatelimit.remaining - finalRateLimit.remaining} requests.`);
-})();
+})().catch(error => {
+  console.error(error instanceof Error ? error.message : error);
+  process.exitCode = 1;
+});

@@ -1,12 +1,12 @@
 import path from "path";
-import * as fs from "fs-extra";
+import fs from "fs-extra";
 import mustache from "mustache";
 import { marked } from "marked";
 import sanitize from "sanitize-html";
-import { all, Config, downloadFile, Repo } from "./common";
-import { reportIndexTemplate, reportIssueTemplate } from "./templates";
+import { all, Config, downloadFile, Repo } from "./common.js";
+import { reportIndexTemplate, reportIssueTemplate } from "./templates.js";
 
-export const downloadIssues = async ({ octokit, iterate, ...config }: Config, { name, owner }: Repo) => {
+export const downloadIssues = async ({ octokit, ...config }: Config, { name, owner }: Repo) => {
   if (!config.features.includes("issues")) {
     return;
   }
@@ -15,7 +15,7 @@ export const downloadIssues = async ({ octokit, iterate, ...config }: Config, { 
 
   const folder = path.join(config.output, name, "issues");
   await fs.ensureDir(folder);
-  const issues = await iterate(octokit.rest.issues.listForRepo, {
+  const issues = await octokit.paginate(octokit.rest.issues.listForRepo, {
     owner: owner.login,
     repo: name,
     state: "all",
@@ -30,24 +30,23 @@ export const downloadIssues = async ({ octokit, iterate, ...config }: Config, { 
     );
   }
 
-  await all(
+  const exportedIssues = await all(
     issues.map(issue => async () => {
       console.log(`${name}: Downloading issue #${issue.number}...`);
-      const comments = await iterate(octokit.rest.issues.listComments, {
+      const comments = await octokit.paginate(octokit.rest.issues.listComments, {
         owner: owner.login,
         repo: name,
         issue_number: issue.number,
       });
 
-      // eslint-disable-next-line no-param-reassign
-      (issue as any).comments = comments;
+      const issueWithComments = { ...issue, comments };
 
       if (
         !config.issueDownloadOption.includes("diff") &&
         !config.issueDownloadOption.includes("patch") &&
         !config.issueDownloadOption.includes("report")
       ) {
-        return;
+        return issueWithComments;
       }
 
       await fs.ensureDir(path.join(folder, `${issue.number}`));
@@ -57,11 +56,11 @@ export const downloadIssues = async ({ octokit, iterate, ...config }: Config, { 
           ...issue,
           comments: comments.map(comment => ({
             ...comment,
-            body: sanitize(marked.parse(comment.body ?? "No Content")),
+            body: sanitize(marked.parse(comment.body ?? "No Content", { async: false })),
           })),
           username: owner.login,
           repo: name,
-          body: sanitize(marked.parse(issue.body ?? "No Content")),
+          body: sanitize(marked.parse(issue.body ?? "No Content", { async: false })),
         });
         await fs.writeFile(path.join(folder, `${issue.number}/issue.html`), html);
       }
@@ -75,11 +74,12 @@ export const downloadIssues = async ({ octokit, iterate, ...config }: Config, { 
           await downloadFile(issue.pull_request.patch_url, path.join(folder, `${issue.number}/pr.patch`));
         }
       }
+      return issueWithComments;
     }),
     5
   );
 
   if (config.issueDownloadOption.includes("json")) {
-    await fs.writeJSON(path.join(folder, "issues.json"), issues);
+    await fs.writeJSON(path.join(folder, "issues.json"), exportedIssues);
   }
 };

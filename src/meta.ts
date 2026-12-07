@@ -1,10 +1,10 @@
-import * as fs from "fs-extra";
+import fs from "fs-extra";
 import path from "path";
 import mustache from "mustache";
-import { Config, Repo } from "./common";
-import { metaContainerTemplate, metaTemplates } from "./templates";
+import { Config, Repo } from "./common.js";
+import { metaContainerTemplate, metaTemplates } from "./templates.js";
 
-const buildDownloadJson = (config: Partial<Config>, basePath: string) => async (data: any, filename: string) => {
+const buildDownloadJson = (config: Partial<Config>, basePath: string) => async (data: unknown, filename: string) => {
   if (config.metaDownloadOption2?.includes("json")) {
     if (!data) {
       return;
@@ -15,7 +15,7 @@ const buildDownloadJson = (config: Partial<Config>, basePath: string) => async (
 };
 const buildDownloadReport =
   (config: Partial<Config>, domain: string, basePath: string) =>
-  async (template: string, filename: string, kind: string, data: Array<any>) => {
+  async (template: string, filename: string, kind: string, data: object[]) => {
     if (config.metaDownloadOption2?.includes("report")) {
       const list = data.map(item => mustache.render(template, { ...item, ...config, domain, kind })).join("");
       await fs.writeFile(
@@ -25,7 +25,7 @@ const buildDownloadReport =
     }
   };
 
-export const downloadGeneralMetaData = async ({ username, octokit, iterate, ...config }: Config) => {
+export const downloadGeneralMetaData = async ({ username, octokit, ...config }: Config) => {
   if (!config.features.includes("meta")) {
     return;
   }
@@ -36,14 +36,14 @@ export const downloadGeneralMetaData = async ({ username, octokit, iterate, ...c
   const downloadReport = buildDownloadReport(config, username, config.output);
 
   if (config.metaDownloadOption.includes("mystars")) {
-    const myStars = await iterate(octokit.rest.activity.listReposStarredByUser, {
+    const myStars = await octokit.paginate(octokit.rest.activity.listReposStarredByUser, {
       username,
     });
     await downloadJson(myStars, "my-stars.json");
     await downloadReport(metaTemplates.mystars, "my-stars.html", "Stars", myStars);
   }
   if (config.metaDownloadOption.includes("mywatching")) {
-    const myWatching = await iterate(await octokit.rest.activity.listReposWatchedByUser, {
+    const myWatching = await octokit.paginate(octokit.rest.activity.listReposWatchedByUser, {
       username,
     });
     await downloadJson(myWatching, "my-watched-repos.json");
@@ -51,7 +51,7 @@ export const downloadGeneralMetaData = async ({ username, octokit, iterate, ...c
   }
 };
 
-export const downloadRepoMetaData = async ({ octokit, iterate, ...config }: Config, { name, owner }: Repo) => {
+export const downloadRepoMetaData = async ({ octokit, ...config }: Config, { name, owner }: Repo) => {
   if (!config.features.includes("meta")) {
     return;
   }
@@ -62,7 +62,7 @@ export const downloadRepoMetaData = async ({ octokit, iterate, ...config }: Conf
   const downloadReport = buildDownloadReport(config, `${owner.login}/${name}`, repoPath);
 
   if (config.metaDownloadOption.includes("stars")) {
-    const listStargazersForRepo = await iterate(octokit.rest.activity.listStargazersForRepo, {
+    const listStargazersForRepo = await octokit.paginate(octokit.rest.activity.listStargazersForRepo, {
       owner: owner.login,
       repo: name,
     });
@@ -71,7 +71,7 @@ export const downloadRepoMetaData = async ({ octokit, iterate, ...config }: Conf
   }
 
   if (config.metaDownloadOption.includes("watchers")) {
-    const listWatchersForRepo = await iterate(octokit.rest.activity.listWatchersForRepo, {
+    const listWatchersForRepo = await octokit.paginate(octokit.rest.activity.listWatchersForRepo, {
       owner: owner.login,
       repo: name,
     });
@@ -80,25 +80,25 @@ export const downloadRepoMetaData = async ({ octokit, iterate, ...config }: Conf
   }
 
   if (config.metaDownloadOption.includes("artifacts")) {
-    const listArtifactsForRepo = (await iterate(octokit.rest.actions.listArtifactsForRepo, {
+    const listArtifactsForRepo = await octokit.paginate(octokit.rest.actions.listArtifactsForRepo, {
       owner: owner.login,
       repo: name,
-    })) as any;
+    });
     await downloadJson(listArtifactsForRepo, "artifacts.json");
     await downloadReport(metaTemplates.artifacts, "artifacts.html", "Artifacts", listArtifactsForRepo);
   }
 
   if (config.metaDownloadOption.includes("secrets")) {
-    const listRepoSecrets = (await iterate(octokit.rest.actions.listRepoSecrets, {
+    const listRepoSecrets = await octokit.paginate(octokit.rest.actions.listRepoSecrets, {
       owner: owner.login,
       repo: name,
-    })) as any;
+    });
     await downloadJson(listRepoSecrets, "secrets.json");
     await downloadReport(metaTemplates.secrets, "secrets.html", "Secrets", listRepoSecrets);
   }
 
   if (config.metaDownloadOption.includes("deploykeys")) {
-    const listDeployKeys = await iterate(octokit.rest.repos.listDeployKeys, {
+    const listDeployKeys = await octokit.paginate(octokit.rest.repos.listDeployKeys, {
       owner: owner.login,
       repo: name,
     });
@@ -107,7 +107,7 @@ export const downloadRepoMetaData = async ({ octokit, iterate, ...config }: Conf
   }
 
   if (config.metaDownloadOption.includes("contributors")) {
-    const listContributors = await iterate(octokit.rest.repos.listContributors, {
+    const listContributors = await octokit.paginate(octokit.rest.repos.listContributors, {
       owner: owner.login,
       repo: name,
     });

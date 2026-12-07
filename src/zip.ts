@@ -1,7 +1,7 @@
 import { zip, tar } from "zip-a-folder";
 import path from "path";
-import * as fs from "fs-extra";
-import { all, Config } from "./common";
+import fs from "fs-extra";
+import { all, Config } from "./common.js";
 
 export const zipOutput = async (config: Config) => {
   if (config.shouldZip === "no") {

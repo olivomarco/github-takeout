@@ -1,10 +1,10 @@
 import path from "path";
-import * as fs from "fs-extra";
+import fs from "fs-extra";
 import mustache from "mustache";
-import { releaseReportTemplate } from "./templates";
-import { all, Config, downloadBigFile, Repo } from "./common";
+import { releaseReportTemplate } from "./templates.js";
+import { all, Config, downloadBigFile, Repo } from "./common.js";
 
-export const downloadReleases = async ({ octokit, iterate, ...config }: Config, { name, owner }: Repo) => {
+export const downloadReleases = async ({ octokit, ...config }: Config, { name, owner }: Repo) => {
   if (!config.features.includes("releases")) {
     return;
   }
@@ -14,11 +14,16 @@ export const downloadReleases = async ({ octokit, iterate, ...config }: Config, 
   const folder = path.join(config.output, name, "releases");
   await fs.ensureDir(folder);
   const releases = config.downloadAllReleases
-    ? await iterate(octokit.rest.repos.listReleases, {
+    ? await octokit.paginate(octokit.rest.repos.listReleases, {
         owner: owner.login,
         repo: name,
       })
-    : [(await octokit.rest.repos.getLatestRelease({ owner: owner.login, repo: name })).data];
+    : await octokit.rest.repos.getLatestRelease({ owner: owner.login, repo: name })
+        .then(response => [response.data])
+        .catch((error: { status?: number }) => {
+          if (error.status === 404) return [];
+          throw error;
+        });
 
   if (config.downloadAllReleases) {
     console.log(`Found ${releases.length} releases for ${owner.login}/${name}`);
