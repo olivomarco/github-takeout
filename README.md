@@ -37,4 +37,4 @@ The SSH key authenticates Git. A GitHub API token is still required to discover 
 - `npm test` builds and runs the tests.
 - `npm run lint` checks the TypeScript source.
 
-The Publish workflow builds a tested npm tarball and attaches it to a new GitHub release. Update the version in the manifest and lockfile, then push a matching tag such as `v1.0.0` to publish automatically. To release an existing tag manually, open **Actions → Publish → Run workflow** and enter the tag. A regular branch push runs verification.
+The Publish workflow uses the Git tag as the package version, builds a tested npm tarball, and attaches it to a new GitHub release. Push a version tag such as `v1.0.0` to publish automatically. To release an existing tag manually, open **Actions → Publish → Run workflow** and enter the tag. A regular branch push runs verification.
