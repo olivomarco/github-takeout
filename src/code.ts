@@ -1,27 +1,22 @@
 import fs from "fs-extra";
 import path from "path";
 import { execFile } from "node:child_process";
+import { setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
 import { Config, Repo } from "./common.js";
 
 const git = promisify(execFile);
 
-export const cloneCode = async (config: Config, { name, clone_url, ssh_url }: Repo) => {
+export const cloneCode = async (config: Config, { name, clone_url, ssh_url }: Repo, auth?: string) => {
   if (!config.features.includes("code")) {
     return;
   }
 
   let url = clone_url;
-  let env = process.env;
   if (config.sshHost) {
     const prefix = "git@github.com:";
     if (!ssh_url?.startsWith(prefix)) throw new Error(`${name}: Missing GitHub SSH clone URL`);
     url = `git@${config.sshHost}:${ssh_url.slice(prefix.length)}`;
-    if (config.sshIdentityFile) {
-      // Git interprets GIT_SSH_COMMAND through a shell.
-      const key = "'" + config.sshIdentityFile.replace(/'/g, "'\\''") + "'";
-      env = { ...env, GIT_SSH_COMMAND: `ssh -o IdentitiesOnly=yes -i ${key}` };
-    }
   }
   if (!url) throw new Error(`${name}: Missing Git clone URL`);
 
@@ -29,7 +24,37 @@ export const cloneCode = async (config: Config, { name, clone_url, ssh_url }: Re
 
   const repoPath = path.join(config.output, name, "code");
   console.log(`${name}: Cloning ${url} to ${repoPath}...`);
-  await fs.ensureDir(repoPath);
+  await fs.ensureDir(path.dirname(repoPath));
   const branchArgs = config.downloadAllBranches ? [] : ["--single-branch"];
-  await git("git", ["clone", ...branchArgs, "--", url, "."], { cwd: repoPath, env });
+  let env = process.env;
+  const gitArgs = ["clone", ...branchArgs, "--", url, "."];
+  if (auth && url.startsWith("https://github.com/")) {
+    const credentials = Buffer.from(`x-access-token:${auth}`).toString("base64");
+    gitArgs.unshift("--config-env=http.https://github.com/.extraHeader=GITHUB_TAKEOUT_AUTH_HEADER");
+    env = { ...process.env, GITHUB_TAKEOUT_AUTH_HEADER: `Authorization: Basic ${credentials}` };
+  }
+
+  for (let attempt = 1; ; attempt++) {
+    let staging: string | undefined;
+    try {
+      staging = await fs.mkdtemp(path.join(config.output, ".clone-"));
+      await git("git", gitArgs, { cwd: staging, env });
+      await fs.rename(staging, repoPath);
+      return;
+    } catch (error) {
+      if (staging) {
+        await fs.remove(staging).catch(() => console.warn(`${name}: Could not remove incomplete clone at ${staging}`));
+      }
+      if (!(error instanceof Error)) throw error;
+      if ((error as NodeJS.ErrnoException).code !== "ESTALE" && !/stale file handle/i.test(error.message)) throw error;
+      if (attempt === 3) {
+        throw new Error(
+          `${name}: Stale file handle while cloning to ${repoPath}. Check the output filesystem or choose another output directory.`,
+          { cause: error }
+        );
+      }
+      console.warn(`${name}: Stale file handle. Retrying clone (attempt ${attempt + 1} of 3).`);
+      await setTimeout(250 * attempt);
+    }
+  }
 };

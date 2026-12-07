@@ -16,7 +16,7 @@ If enabled, the tool can also zip every repo individually afterwards. The proces
 
 ## How to use
 
-Use Node.js 22.20+, 24.12+, or 26+, and install Git if you want to clone repository code. Download the npm tarball from this repository's [Releases](https://github.com/olivomarco/github-takeout/releases) page and install it:
+Use Node.js 22.20+, 24.12+, or 26+, and install Git 2.31 or newer if you want to clone repository code. Download the npm tarball from this repository's [Releases](https://github.com/olivomarco/github-takeout/releases) page and install it:
 
     npm install -g ./github-takeout-VERSION.tgz
 
@@ -24,11 +24,11 @@ To run this fork directly from a downloaded tarball, use `npx --package ./github
 
 Run `github-takeout` and follow the prompts. Your export settings are saved as JSON in `~/.github-takeoutrc`. On the next run you can reuse them or go through the wizard again. The file stores the absolute output path. The CLI asks for fresh approval before deleting an existing output directory.
 
-Set `GH_TOKEN` to skip the token prompt. The rc file stores your choices. Leave the token blank to export public data. A token with repository access lets the API list your private repositories and retrieve their issues, releases, and metadata.
+The CLI saves a token entered at the prompt in `~/.github-takeoutrc` and reuses it on later runs. On macOS and Linux the file has `0600` permissions. Set `GH_TOKEN` to override the saved token for one run, or remove the `token` field from the rc file to enter a replacement. Leave the token blank to export public data. The same token is used for GitHub API requests and HTTPS clones.
 
 ### Clone over SSH
 
-Select **Code repo → SSH** and enter an alias such as `github-myusername` from `~/.ssh/config`. Git will clone through that alias, for example `git@github-myusername:OWNER/REPO.git`, using your existing SSH configuration and agent. To select a key directly, enter its path in the optional SSH private key prompt. The rc file saves the host and key path.
+Select **Code repo → SSH** and enter an alias such as `github-myusername` from `~/.ssh/config`. Git will clone through that alias, for example `git@github-myusername:OWNER/REPO.git`, using your existing SSH configuration and agent. The rc file saves the SSH alias.
 
 The SSH key authenticates Git. A GitHub API token is still required to discover private repositories.
 

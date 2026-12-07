@@ -9,12 +9,12 @@ import { all } from "./common.js";
 import { downloadGeneralMetaData, downloadRepoMetaData } from "./meta.js";
 
 (async () => {
-  const config = await interview();
+  const { config, auth } = await interview();
   await setupFileStructure(config);
   await downloadGeneralMetaData(config);
   await all(
     config.repos.map(repo => async () => {
-      await cloneCode(config, repo);
+      await cloneCode(config, repo, auth);
       await downloadIssues(config, repo);
       await downloadReleases(config, repo);
       await downloadRepoMetaData(config, repo);

@@ -15,7 +15,6 @@ export interface Settings {
   output: string;
   downloadAllBranches: boolean;
   sshHost?: string;
-  sshIdentityFile?: string;
   issueDownloadOption: Array<"report" | "diff" | "patch" | "json">;
   releasesDownloadOption: Array<"report" | "assets" | "json">;
   downloadAllReleases: boolean;

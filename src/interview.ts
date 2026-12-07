@@ -1,5 +1,5 @@
 import { Octokit } from "@octokit/rest";
-import { lstat, realpath, stat } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import prompts from "prompts";
@@ -79,16 +79,6 @@ async function askSettings(): Promise<Settings> {
     initial: "github.com",
     validate: (host: string) => isSshHost(host.trim()) || "Enter a hostname or alias",
   });
-  const { identity } = await ask({
-    type: transport === "ssh" ? "text" : null,
-    name: "identity",
-    message: "SSH private key path (optional, defaults to your SSH configuration)",
-  });
-  const keyPath = identity?.trim();
-  const sshIdentityFile = keyPath
-    ? path.resolve(keyPath.startsWith("~/") ? path.join(homedir(), keyPath.slice(2)) : keyPath)
-    : undefined;
-
   const { issueDownloadOption } = await ask({
     type: features.includes("issues") ? "multiselect" : null,
     name: "issueDownloadOption",
@@ -176,7 +166,6 @@ async function askSettings(): Promise<Settings> {
     features,
     downloadAllBranches: downloadAllBranches ?? false,
     sshHost: sshHost?.trim(),
-    sshIdentityFile,
     issueDownloadOption: issueDownloadOption ?? [],
     releasesDownloadOption: releasesDownloadOption ?? [],
     downloadAllReleases: downloadAllReleases ?? false,
@@ -212,15 +201,18 @@ async function confirmOutput(output: string) {
   return true;
 }
 
-export const interview = async (): Promise<Config> => {
-  const { auth } = process.env.GH_TOKEN
-    ? { auth: process.env.GH_TOKEN }
+export const interview = async (): Promise<{ config: Config; auth?: string }> => {
+  const stored = await loadSettings();
+  const envToken = process.env.GH_TOKEN?.trim();
+  const { auth } = envToken || stored?.token
+    ? { auth: envToken || stored?.token }
     : await ask({
         type: "password",
         name: "auth",
-        message: "GitHub API token (leave blank for public data)",
+        message: "GitHub token (saved in ~/.github-takeoutrc, leave blank for public data)",
       });
-  const octokit = new Octokit({ auth });
+  const token = auth?.trim() || undefined;
+  const octokit = new Octokit({ auth: token });
   const {
     data: { rate: initialRatelimit },
   } = await octokit.rest.rateLimit.get();
@@ -228,7 +220,7 @@ export const interview = async (): Promise<Config> => {
     `Rate Limit details: You currently have ${initialRatelimit.remaining} of ${initialRatelimit.limit} requests remaining.`
   );
 
-  const saved = await loadSettings();
+  const saved = stored?.settings;
   const { reuse } = saved
     ? await ask({
         type: "confirm",
@@ -239,12 +231,7 @@ export const interview = async (): Promise<Config> => {
     : { reuse: false };
   const settings = saved && reuse ? saved : await askSettings();
 
-  if (settings.features.includes("code") && settings.sshIdentityFile) {
-    const identity = await stat(settings.sshIdentityFile).catch(() => undefined);
-    if (!identity?.isFile()) throw new Error(`SSH identity file is unavailable: ${settings.sshIdentityFile}`);
-  }
-
-  const account = auth && !settings.isOrg ? (await octokit.rest.users.getAuthenticated()).data.login : undefined;
+  const account = token && !settings.isOrg ? (await octokit.rest.users.getAuthenticated()).data.login : undefined;
   const repos = settings.isOrg
     ? await octokit.paginate(octokit.rest.repos.listForOrg, { org: settings.username, type: "all" })
     : account?.toLowerCase() === settings.username.toLowerCase()
@@ -253,9 +240,10 @@ export const interview = async (): Promise<Config> => {
   console.log(`Found ${repos.length} repos`);
 
   const replaceOutput = await confirmOutput(settings.output);
-  if (!reuse) {
-    await saveSettings(settings);
+  const savedToken = envToken ? stored?.token : token;
+  if (!reuse || savedToken !== stored?.token) {
+    await saveSettings(settings, savedToken);
     console.log(`Saved settings to ${settingsPath}`);
   }
-  return { ...settings, octokit, repos, initialRatelimit, replaceOutput };
+  return { config: { ...settings, octokit, repos, initialRatelimit, replaceOutput }, auth: token };
 };

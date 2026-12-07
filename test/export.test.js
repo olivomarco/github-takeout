@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -47,7 +47,7 @@ test("exports ZIP and gzip-compressed TAR with hidden repository data", async t 
   }
 });
 
-test("saves only reusable settings in a private rc file", async t => {
+test("saves the PAT and reusable settings in a private rc file", async t => {
   const directory = await temporaryDirectory(t);
   const file = path.join(directory, ".github-takeoutrc");
   const settings = {
@@ -57,7 +57,6 @@ test("saves only reusable settings in a private rc file", async t => {
     features: ["code"],
     downloadAllBranches: true,
     sshHost: "github-test",
-    sshIdentityFile: path.join(directory, "test-identity"),
     issueDownloadOption: [],
     releasesDownloadOption: [],
     downloadAllReleases: false,
@@ -67,17 +66,46 @@ test("saves only reusable settings in a private rc file", async t => {
     compression: "medium",
   };
   assert.equal(await loadSettings(file), undefined);
+  await writeFile(file, JSON.stringify({ ...settings, sshIdentityFile: "/old/key/path" }));
+  assert.deepEqual(await loadSettings(file), { settings, token: undefined });
   await saveSettings({
     ...settings,
     auth: "discard-me",
     octokit: { toJSON() { throw new Error("Runtime client was serialized"); } },
     replaceOutput: true,
-  }, file);
-  assert.deepEqual(await loadSettings(file), settings);
-  assert.deepEqual(JSON.parse(await readFile(file, "utf8")), settings);
+  }, "saved-pat", file);
   if (process.platform !== "win32") assert.equal((await stat(file)).mode & 0o777, 0o600);
-  await saveSettings({ ...settings, username: "second" }, file);
-  assert.equal((await loadSettings(file)).username, "second");
+  assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { ...settings, token: "saved-pat" });
+  if (process.platform !== "win32") await chmod(file, 0o644);
+  assert.deepEqual(await loadSettings(file), { settings, token: "saved-pat" });
+  if (process.platform !== "win32") assert.equal((await stat(file)).mode & 0o777, 0o600);
+
+  const env = { ...process.env, HOME: directory, USERPROFILE: directory };
+  delete env.GH_TOKEN;
+  await saveSettings(settings, undefined, file);
+  const runInterview = (responses) => execFileSync(process.execPath, ["--input-type=module", "-e", `
+    import assert from "node:assert/strict";
+    import prompts from ${JSON.stringify(import.meta.resolve("prompts"))};
+    import { interview } from ${JSON.stringify(new URL("../lib/interview.js", import.meta.url).href)};
+    prompts.inject(${JSON.stringify(responses)});
+    globalThis.fetch = async (input, options) => {
+      const request = new Request(input, options);
+      assert.equal(request.headers.get("authorization"), "token saved-pat");
+      switch (new URL(request.url).pathname) {
+        case "/rate_limit": return Response.json({rate: {remaining: 99, limit: 100}});
+        case "/user": return Response.json({login: "example"});
+        case "/user/repos": return Response.json([]);
+        default: throw new Error("Unexpected request");
+      }
+    };
+    const result = await interview();
+    assert.equal(result.auth, "saved-pat");
+    assert.equal(result.config.token, undefined);
+    console.log("Reused PAT");
+  `], { env, encoding: "utf8" });
+  assert.match(runInterview(["saved-pat", true]), /Saved settings/);
+  assert.deepEqual(await loadSettings(file), { settings, token: "saved-pat" });
+  assert.match(runInterview([true]), /Reused PAT/);
 });
 
 test("writes only the matching repository to each repo.json", async t => {
@@ -119,7 +147,7 @@ test("waits for the clone and honors the branch selection", async t => {
   }
 });
 
-test("clones through an SSH alias and passes an explicit key path intact", {
+test("clones through an SSH alias using existing SSH configuration", {
   skip: process.platform === "win32",
 }, async t => {
   const directory = await temporaryDirectory(t);
@@ -135,27 +163,62 @@ const result = spawnSync("git", ["upload-pack", process.env.TEST_SSH_REPO], { st
 process.exit(result.status ?? 1);
 `, { mode: 0o700 });
 
-  const identity = path.join(directory, "key's local identity");
-  for (const sshIdentityFile of [undefined, identity]) {
-    const output = path.join(directory, sshIdentityFile ? "explicit" : "alias");
-    const env = {
-      ...process.env,
-      PATH: `${directory}${path.delimiter}${process.env.PATH}`,
-      GIT_SSH_VARIANT: "ssh",
-      TEST_SSH_LOG: log,
-      TEST_SSH_REPO: source,
-    };
-    delete env.GIT_SSH;
-    delete env.GIT_SSH_COMMAND;
-    execFileSync(process.execPath, ["--input-type=module", "-e", `
-      import { cloneCode } from ${JSON.stringify(new URL("../lib/code.js", import.meta.url).href)};
-      await cloneCode(${JSON.stringify({
-        output, sshHost: "github-test", sshIdentityFile, features: ["code"], downloadAllBranches: true,
-      })}, { name: "example", ssh_url: "git@github.com:example/example.git" });
-    `], { env });
-    const args = JSON.parse(await readFile(log, "utf8"));
-    assert.ok(args.includes("git@github-test"));
-    assert.equal(args.includes("-i"), Boolean(sshIdentityFile));
-    if (sshIdentityFile) assert.equal(args[args.indexOf("-i") + 1], identity);
-  }
+  const env = {
+    ...process.env,
+    PATH: `${directory}${path.delimiter}${process.env.PATH}`,
+    GIT_SSH_VARIANT: "ssh",
+    TEST_SSH_LOG: log,
+    TEST_SSH_REPO: source,
+  };
+  delete env.GIT_SSH;
+  delete env.GIT_SSH_COMMAND;
+  execFileSync(process.execPath, ["--input-type=module", "-e", `
+    import { cloneCode } from ${JSON.stringify(new URL("../lib/code.js", import.meta.url).href)};
+    await cloneCode(${JSON.stringify({
+      output: path.join(directory, "export"), sshHost: "github-test", features: ["code"], downloadAllBranches: true,
+    })}, { name: "example", ssh_url: "git@github.com:example/example.git" }, "fixture-token");
+  `], { env });
+  const args = JSON.parse(await readFile(log, "utf8"));
+  assert.ok(args.includes("git@github-test"));
+  assert.equal(args.includes("-i"), false);
+});
+
+test("retries a stale clone in a clean directory and keeps the PAT out of Git arguments", {
+  skip: process.platform === "win32",
+}, async t => {
+  const directory = await temporaryDirectory(t);
+  const log = path.join(directory, "git-arguments.json");
+  await writeFile(path.join(directory, "git"), `#!/usr/bin/env node
+const { existsSync, writeFileSync } = require("node:fs");
+if (!existsSync(process.env.TEST_GIT_LOG)) {
+  writeFileSync(process.env.TEST_GIT_LOG, "");
+  writeFileSync("partial-clone", "");
+  console.error("error: chmod on .git/config.lock failed: Stale file handle");
+  process.exit(128);
+}
+if (existsSync("partial-clone")) process.exit(1);
+writeFileSync("complete-clone", "");
+writeFileSync(process.env.TEST_GIT_LOG, JSON.stringify({
+  args: process.argv.slice(2),
+  auth: process.env.GITHUB_TAKEOUT_AUTH_HEADER,
+}));
+`, { mode: 0o700 });
+  const env = {
+    ...process.env,
+    PATH: `${directory}${path.delimiter}${process.env.PATH}`,
+    TEST_GIT_LOG: log,
+  };
+  execFileSync(process.execPath, ["--input-type=module", "-e", `
+    import { cloneCode } from ${JSON.stringify(new URL("../lib/code.js", import.meta.url).href)};
+    await cloneCode(${JSON.stringify({ output: directory, features: ["code"] })},
+      { name: "example", clone_url: "https://github.com/example/example.git" }, "fixture-token");
+  `], { env });
+  const { args, auth } = JSON.parse(await readFile(log, "utf8"));
+  assert.deepEqual(args, [
+    "--config-env=http.https://github.com/.extraHeader=GITHUB_TAKEOUT_AUTH_HEADER",
+    "clone", "--single-branch", "--", "https://github.com/example/example.git", ".",
+  ]);
+  assert.equal(auth, `Authorization: Basic ${Buffer.from("x-access-token:fixture-token").toString("base64")}`);
+  assert.deepEqual(await readdir(path.join(directory, "example", "code")), ["complete-clone"]);
+  assert.equal((await readdir(directory)).some(name => name.startsWith(".clone-")), false);
 });
