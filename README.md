@@ -28,6 +28,17 @@ Clones and reports are staged in the system temporary directory before the compl
 
 The CLI saves a token entered at the prompt in `~/.github-takeoutrc` and reuses it on later runs. On macOS and Linux the file has `0600` permissions. Set `GH_TOKEN` to override the saved token for one run, or remove the `token` field from the rc file to enter a replacement. Leave the token blank to export public data. The same token is used for GitHub API requests and HTTPS clones.
 
+### Run from cron
+
+Run the wizard once as the user who owns the crontab. Then use `--non-interactive` to reuse the saved configuration and token without prompts. Use `--output DIRECTORY` to choose a different destination for that run. Existing destinations require `--replace`, which keeps the current backup until the new export completes successfully. The destination needs room for both backups during a replacement.
+
+This Debian example runs daily at 03:00 and uses `flock` to skip overlapping runs. Set `PATH` to include the directories where Node.js and the installed CLI live on your machine.
+
+```cron
+PATH=/home/debian/.local/bin:/usr/local/bin:/usr/bin:/bin
+0 3 * * * /usr/bin/flock -n /home/debian/.github-takeout.lock github-takeout --non-interactive --output /backups/github --replace >> /home/debian/github-takeout.log 2>&1
+```
+
 ### Clone over SSH
 
 Select **Code repo → SSH** and enter an alias such as `github-myusername` from `~/.ssh/config`. Git will clone through that alias, for example `git@github-myusername:OWNER/REPO.git`, using your existing SSH configuration and agent. The rc file saves the SSH alias.

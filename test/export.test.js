@@ -163,7 +163,8 @@ if (path.relative(fs.realpathSync(process.env.TMPDIR), process.cwd()).startsWith
 fs.mkdirSync(".git");
 fs.writeFileSync(".git/HEAD", "snapshot");
 fs.writeFileSync("README.md", "snapshot");
-if (process.argv.includes("https://github.com/example/repo-0.git")) process.exit(128);
+if (process.env.TEST_REQUIRE_UNATTENDED && process.env.GIT_TERMINAL_PROMPT !== "0") process.exit(1);
+if (process.env.TEST_FAIL_CLONE && process.argv.includes("https://github.com/example/repo-0.git")) process.exit(128);
 `, { mode: 0o700 });
   const env = {
     ...process.env,
@@ -171,9 +172,9 @@ if (process.argv.includes("https://github.com/example/repo-0.git")) process.exit
     TMPDIR: local,
     PATH: `${directory}${path.delimiter}${process.env.PATH}`,
   };
-  const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
+  const run = (args, { fail = false, unattended = false } = {}) => spawnSync(process.execPath, ["--input-type=module", "-e", `
     import prompts from ${JSON.stringify(import.meta.resolve("prompts"))};
-    prompts.inject([true]);
+    prompts.inject(process.env.TEST_REQUIRE_UNATTENDED ? [new Error("Unexpected prompt")] : [true]);
     globalThis.fetch = async (input, options) => {
       switch (new URL(new Request(input, options).url).pathname) {
         case "/rate_limit": return Response.json({rate: {remaining: 99, limit: 100}});
@@ -183,7 +184,11 @@ if (process.argv.includes("https://github.com/example/repo-0.git")) process.exit
       }
     };
     await import(${JSON.stringify(new URL("../lib/index.js", import.meta.url).href)});
-  `], { env, encoding: "utf8" });
+  `, "--", ...args], {
+    env: { ...env, TEST_FAIL_CLONE: fail ? "1" : "", TEST_REQUIRE_UNATTENDED: unattended ? "1" : "" },
+    encoding: "utf8",
+  });
+  const result = run([], { fail: true });
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /repo-0: Export failed/);
   assert.match(result.stdout, /Exported 6 of 7 repositories/);
@@ -191,6 +196,29 @@ if (process.argv.includes("https://github.com/example/repo-0.git")) process.exit
   assert.equal(await readFile(path.join(output, "repo-6", "code", ".git", "HEAD"), "utf8"), "snapshot");
   assert.equal(await readFile(path.join(output, "repo-6", "code", "README.md"), "utf8"), "snapshot");
   assert.deepEqual(await readdir(local), []);
+
+  const cronOutput = path.join(directory, "cron-backup");
+  await mkdir(cronOutput);
+  const marker = path.join(cronOutput, "previous");
+  await writeFile(marker, "previous backup");
+  const flags = ["--non-interactive", "--output", cronOutput];
+
+  const refused = run(flags, { unattended: true });
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.match(refused.stderr, /Use --replace/);
+
+  const failed = run([...flags, "--replace"], { fail: true, unattended: true });
+  assert.equal(failed.status, 1, failed.stderr);
+  assert.match(failed.stderr, /Kept the previous backup/);
+  assert.deepEqual(await readdir(cronOutput), ["previous"]);
+  assert.equal(await readFile(marker, "utf8"), "previous backup");
+
+  const replaced = run([...flags, "--replace"], { unattended: true });
+  assert.equal(replaced.status, 0, replaced.stderr);
+  assert.match(replaced.stdout, /Exported 7 of 7 repositories/);
+  assert.deepEqual((await readdir(cronOutput)).sort(), repos.map(repo => repo.name));
+  assert.equal((await loadSettings(path.join(directory, ".github-takeoutrc"))).settings.output, output);
+  assert.equal((await readdir(directory)).some(name => name.startsWith(".github-takeout-")), false);
 });
 
 test("waits for the clone and honors the branch selection", async t => {

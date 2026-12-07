@@ -26,12 +26,19 @@ export const cloneCode = async (config: Config, { name, clone_url, ssh_url }: Re
   console.log(`${name}: Cloning ${url} to ${repoPath}...`);
   await fs.ensureDir(path.dirname(repoPath));
   const branchArgs = config.downloadAllBranches ? [] : ["--single-branch"];
-  let env = process.env;
+  let env = config.nonInteractive
+    ? { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", SSH_ASKPASS_REQUIRE: "never" }
+    : process.env;
+  if (config.nonInteractive && config.sshHost) {
+    const ssh = env.GIT_SSH_COMMAND || "ssh";
+    env.GIT_SSH_COMMAND = `${ssh} -o BatchMode=yes`;
+  }
   const gitArgs = ["clone", ...branchArgs, "--", url, "."];
+  if (config.nonInteractive) gitArgs.unshift("-c", "credential.interactive=false");
   if (auth && url.startsWith("https://github.com/")) {
     const credentials = Buffer.from(`x-access-token:${auth}`).toString("base64");
     gitArgs.unshift("--config-env=http.https://github.com/.extraHeader=GITHUB_TAKEOUT_AUTH_HEADER");
-    env = { ...process.env, GITHUB_TAKEOUT_AUTH_HEADER: `Authorization: Basic ${credentials}` };
+    env = { ...env, GITHUB_TAKEOUT_AUTH_HEADER: `Authorization: Basic ${credentials}` };
   }
 
   for (let attempt = 1; ; attempt++) {

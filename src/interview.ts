@@ -176,7 +176,13 @@ async function askSettings(): Promise<Settings> {
   };
 }
 
-async function confirmOutput(output: string) {
+interface InterviewOptions {
+  nonInteractive?: boolean;
+  output?: string;
+  replace?: boolean;
+}
+
+async function confirmOutput(output: string, options: InterviewOptions) {
   const existing = await lstat(output).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "ENOENT") throw error;
   });
@@ -187,24 +193,29 @@ async function confirmOutput(output: string) {
   for (const protectedPath of [process.cwd(), homedir()]) {
     const relative = path.relative(destination, await realpath(protectedPath));
     if (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) {
-      throw new Error(`Refusing to delete protected directory: ${destination}`);
+      throw new Error(`Refusing to replace protected directory: ${destination}`);
     }
   }
 
+  if (options.replace) return true;
+  if (options.nonInteractive) throw new Error(`Output directory already exists: ${destination}. Use --replace to replace it.`);
   const { replace } = await ask({
     type: "confirm",
     name: "replace",
-    message: `Delete existing output directory ${destination} and continue?`,
+    message: `Replace existing output directory ${destination} after a successful export?`,
     initial: false,
   });
   if (replace !== true) process.exit(0);
   return true;
 }
 
-export const interview = async (): Promise<{ config: Config; auth?: string }> => {
+export const interview = async (options: InterviewOptions = {}): Promise<{ config: Config; auth?: string }> => {
   const stored = await loadSettings();
+  if (options.nonInteractive && !stored) {
+    throw new Error(`No usable saved settings at ${settingsPath}. Run github-takeout interactively once to configure it.`);
+  }
   const envToken = process.env.GH_TOKEN?.trim();
-  const { auth } = envToken || stored?.token
+  const { auth } = envToken || stored?.token || options.nonInteractive
     ? { auth: envToken || stored?.token }
     : await ask({
         type: "password",
@@ -221,7 +232,7 @@ export const interview = async (): Promise<{ config: Config; auth?: string }> =>
   );
 
   const saved = stored?.settings;
-  const { reuse } = saved
+  const { reuse } = options.nonInteractive ? { reuse: true } : saved
     ? await ask({
         type: "confirm",
         name: "reuse",
@@ -230,6 +241,8 @@ export const interview = async (): Promise<{ config: Config; auth?: string }> =>
       })
     : { reuse: false };
   const settings = saved && reuse ? saved : await askSettings();
+  const output = options.output === undefined ? settings.output : path.resolve(options.output);
+  const replaceOutput = await confirmOutput(output, options);
 
   const account = token && !settings.isOrg ? (await octokit.rest.users.getAuthenticated()).data.login : undefined;
   const repos = settings.isOrg
@@ -239,11 +252,13 @@ export const interview = async (): Promise<{ config: Config; auth?: string }> =>
       : await octokit.paginate(octokit.rest.repos.listForUser, { username: settings.username, type: "all" });
   console.log(`Found ${repos.length} repos`);
 
-  const replaceOutput = await confirmOutput(settings.output);
   const savedToken = envToken ? stored?.token : token;
   if (!reuse || savedToken !== stored?.token) {
     await saveSettings(settings, savedToken);
     console.log(`Saved settings to ${settingsPath}`);
   }
-  return { config: { ...settings, octokit, repos, initialRatelimit, replaceOutput }, auth: token };
+  return {
+    config: { ...settings, output, octokit, repos, initialRatelimit, replaceOutput, nonInteractive: options.nonInteractive },
+    auth: token,
+  };
 };

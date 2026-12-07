@@ -28,6 +28,7 @@ export interface Settings {
 
 export interface Config extends Settings {
   replaceOutput: boolean;
+  nonInteractive?: boolean;
   octokit: Octokit;
   repos: Repo[];
   initialRatelimit: { limit: number; remaining: number };
