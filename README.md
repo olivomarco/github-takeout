@@ -20,6 +20,8 @@ Use Node.js 22.20+, 24.12+, or 26+, and install Git if you want to clone reposit
 
     npm install -g ./github-takeout-VERSION.tgz
 
+To run this fork directly from a downloaded tarball, use `npx --package ./github-takeout-VERSION.tgz github-takeout`. A bare `npx github-takeout` can pick up an existing local install or the upstream package on npm.
+
 Run `github-takeout` and follow the prompts. Your export settings are saved as JSON in `~/.github-takeoutrc`. On the next run you can reuse them or go through the wizard again. The file stores the absolute output path. The CLI asks for fresh approval before deleting an existing output directory.
 
 Set `GH_TOKEN` to skip the token prompt. The rc file stores your choices. Leave the token blank to export public data. A token with repository access lets the API list your private repositories and retrieve their issues, releases, and metadata.

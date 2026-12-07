@@ -1,19 +1,51 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { gunzipSync } from "node:zlib";
 import { Octokit } from "@octokit/rest";
 import { cloneCode } from "../lib/code.js";
 import { setupFileStructure } from "../lib/file-structure.js";
 import { loadSettings, saveSettings } from "../lib/settings.js";
+import { zipOutput } from "../lib/zip.js";
 
 async function temporaryDirectory(t) {
   const directory = await mkdtemp(path.join(tmpdir(), "github-takeout-test-"));
   t.after(() => rm(directory, { force: true, recursive: true }));
   return directory;
 }
+
+test("the CLI starts through its entry point without contacting GitHub", () => {
+  const output = execFileSync(process.execPath, ["--input-type=module", "-e", `
+    globalThis.fetch = () => { console.log("CLI started"); process.exit(0); };
+    await import(${JSON.stringify(new URL("../lib/index.js", import.meta.url).href)});
+  `], { encoding: "utf8", env: { ...process.env, GH_TOKEN: "startup-test" } });
+  assert.equal(output.trim(), "CLI started");
+});
+
+test("exports ZIP and gzip-compressed TAR with hidden repository data", async t => {
+  const output = await temporaryDirectory(t);
+  for (const shouldZip of ["zip", "tar"]) {
+    const name = `repo-${shouldZip}`;
+    const source = path.join(output, name);
+    await mkdir(path.join(source, ".git"), { recursive: true });
+    await writeFile(path.join(source, ".git", "HEAD"), "ref: refs/heads/main\n");
+    await zipOutput({ output, shouldZip, compression: "medium", repos: [{ name }] });
+
+    const archive = await readFile(`${source}.${shouldZip}`);
+    if (shouldZip === "zip") {
+      assert.equal(archive.readUInt32LE(), 0x04034b50);
+      assert.ok(archive.includes(".git/HEAD"));
+    } else {
+      const tar = gunzipSync(archive);
+      assert.ok(tar.includes(".git/HEAD"));
+      assert.ok(tar.includes("ref: refs/heads/main\n"));
+    }
+    await assert.rejects(() => stat(source), { code: "ENOENT" });
+  }
+});
 
 test("saves only reusable settings in a private rc file", async t => {
   const directory = await temporaryDirectory(t);
